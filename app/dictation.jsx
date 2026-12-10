@@ -12,7 +12,7 @@ export default function Dictation() {
     <div ref={root} id="dictation" data-view="desk">
       <a className="skip" href="#chapter-title" id="skip">Перейти к диктовке</a>
       <header className="top">
-        <p className="masthead" id="edition">13 глав · 100 разделов</p>
+        <p className="masthead" id="edition">13 глав · 209 разделов</p>
       </header>
       <main>
       <aside className="panel" aria-labelledby="toc-title">

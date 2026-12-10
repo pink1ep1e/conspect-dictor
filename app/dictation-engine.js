@@ -3,6 +3,7 @@ import { neuralVoices } from './voice-catalog';
 import { createSpeaker } from './speaker';
 import { writingPause, writingUnits } from './writing-pace';
 import { phraseEnd, punctuationCue } from './dictation-phrasing';
+import { speakDates } from './spoken-dates';
 
 export function mountDictation(root) {
   const course = structuredClone(courseData);
@@ -193,7 +194,7 @@ export function mountDictation(root) {
       if (settings().sentenceFirst && sentence.kind === "body" && end < sentence.end && sentence.text.length <= 420) {
         stages.push(
           { text: "Сначала целое предложение.", label: "Послушайте предложение целиком" },
-          { text: sentence.text, label: "Послушайте предложение целиком" },
+          { text: speakDates(sentence.text), label: "Послушайте предложение целиком" },
           { text: "Теперь запишите.", label: "Диктую для записи" }
         );
       }
@@ -204,7 +205,7 @@ export function mountDictation(root) {
     const letters = words.join(" ");
     const marks = settings().punct ? punctuationCue(words) : [];
     const text = settings().punct ? letters.replace(/[«»„“”]/gu, "").replace(/(?:\s[—–]|[,.!?;:])+$/u, "") : letters;
-    if (text.trim()) stages.push({ text, label: "Диктую для записи" });
+    if (text.trim()) stages.push({ text: speakDates(text), label: "Диктую для записи" });
     if (marks.length) stages.push({ text: marks.join(". ") + ".", label: "Знаки препинания" });
     return stages;
   }
@@ -446,8 +447,9 @@ export function mountDictation(root) {
     $("progress").value = done;
     $("count").textContent = number(done) + " из " + number(chapterSize) + " слов в главе · " +
       number(allDone) + " из " + number(total) + " во всём конспекте";
+    const pages = Math.round(total / settings().density);
     $("edition").textContent = course.chapters.length + " глав · " + number(total) + " слов · ≈ " +
-      number(Math.round(total / settings().density)) + " стр. " +
+      number(pages) + " стр. / " + number(Math.ceil(pages / 2)) + " листов " +
       (settings().calibrated ? "по вашему замеру" : "при " + settings().density + " словах/стр.");
     $("pace-label").textContent = settings().pace + " слов/мин";
     $("audit-summary").textContent = "За всё время " + duration(totalSeconds) + " · зачтено " + number(allDone) +
@@ -671,8 +673,10 @@ export function mountDictation(root) {
     settings().density = density;
     settings().calibrated = true;
     $("density").value = density;
+    const pages = Math.round(total / density);
     $("sample-result").textContent = "По вашему замеру около " + number(density) +
-      " слов на странице. Весь конспект займёт примерно " + number(Math.round(total / density)) + " стр.";
+      " слов на странице. Весь конспект займёт примерно " + number(pages) + " стр., или " +
+      number(Math.ceil(pages / 2)) + " листов при записи с двух сторон.";
     save();
     renderStats();
   };
