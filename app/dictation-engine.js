@@ -4,6 +4,7 @@ import { createSpeaker } from './speaker';
 import { writingPause, writingUnits } from './writing-pace';
 import { phraseEnd, punctuationCue } from './dictation-phrasing';
 import { speakDates } from './spoken-dates';
+import { createProgressSync } from './progress-sync';
 
 export function mountDictation(root) {
   const course = structuredClone(courseData);
@@ -138,13 +139,45 @@ export function mountDictation(root) {
   const entry = () => state.chapters[state.selected];
   const settings = () => state.settings;
 
-  function save() {
+  function cloudSnapshot() {
+    return {
+      revision: course.revision, selected: state.selected, settings: {...state.settings},
+      chapters: state.chapters.map(({cursor, done, seconds}) => ({
+        cursor, seconds:Math.min(31536000, Math.round(seconds / 5) * 5), done
+      }))
+    };
+  }
+  const cloud = createProgressSync({
+    snapshot: cloudSnapshot, signal,
+    message: text => { $("sync-note").textContent = text; },
+    restore(checkpoint, fromAnotherDevice) {
+      const received = decode(checkpoint);
+      const wasPlaying = playing;
+      if (wasPlaying) pause(false);
+      for (const [i, local] of state.chapters.entries()) {
+        const remote = received.chapters[i];
+        local.cursor = remote.cursor;
+        local.done = merge([...local.done, ...remote.done]);
+        local.seconds = Math.max(local.seconds, remote.seconds);
+      }
+      state.selected = received.selected;
+      state.settings = received.settings;
+      fillSettings();
+      renderReader();
+      render();
+      save(false);
+      if (wasPlaying && fromAnotherDevice) status("Позиция изменилась на другом устройстве. Нажмите «Продолжить».");
+    }
+  });
+
+  function save(sync = true) {
     try {
       localStorage.setItem(key, JSON.stringify(state));
     } catch {
       storageNote = "Браузер не сохранил прогресс. Скачайте резервную копию перед закрытием.";
     }
     $("storage-note").textContent = storageNote;
+    if (sync && !sampleMode) cloud.update();
   }
 
   function tick() {
@@ -156,7 +189,7 @@ export function mountDictation(root) {
     stamp = now;
   }
 
-  function pause() {
+  function pause(sync = true) {
     tick();
     playing = false;
     generation += 1;
@@ -167,7 +200,7 @@ export function mountDictation(root) {
     previewing = false;
     $("preview-voice").textContent = "Прослушать пример";
     fragment = null;
-    save();
+    save(sync);
   }
 
   function locate(cursor = entry().cursor) {
@@ -741,7 +774,11 @@ export function mountDictation(root) {
     }
   }, { signal });
 
-  window.addEventListener("pagehide", pause, { signal });
+  window.addEventListener("pagehide", () => { pause(); if (!sampleMode) cloud.update(true); }, { signal });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !playing) void cloud.resume();
+    else if (!sampleMode) cloud.update(true);
+  }, { signal });
   synth?.addEventListener("voiceschanged", voicesChanged, { signal });
   const clock = setInterval(() => {
     if (playing) {
@@ -753,6 +790,7 @@ export function mountDictation(root) {
 
   fillSettings();
   loadNeuralVoices();
+  void cloud.load();
   renderReader();
   render();
   status("Готово к диктовке");
@@ -760,6 +798,7 @@ export function mountDictation(root) {
 
   return () => {
     listeners.abort();
+    cloud.close();
     clearInterval(clock);
     if (playing || previewing) pause();
   };

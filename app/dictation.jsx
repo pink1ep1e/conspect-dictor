@@ -102,6 +102,7 @@ export default function Dictation() {
               <input id="backup" type="file" accept=".json,application/json" hidden />
             </div>
             <p className="help" id="storage-note" role="status"></p>
+            <p className="help" id="sync-note" role="status">Загружаем прогресс…</p>
             <ol className="log" id="log"></ol>
             <button id="more-log" hidden>Показать ещё записи</button>
           </div>
