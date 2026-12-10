@@ -2,6 +2,7 @@ import courseData from './course.json';
 import { neuralVoices } from './voice-catalog';
 import { createSpeaker } from './speaker';
 import { writingPause, writingUnits } from './writing-pace';
+import { phraseEnd, punctuationCue } from './dictation-phrasing';
 
 export function mountDictation(root) {
   const course = structuredClone(courseData);
@@ -21,19 +22,21 @@ export function mountDictation(root) {
   for (const chapter of course.chapters) {
     chapter.words = [];
     chapter.sentences = [];
-    function add(text, section) {
+    function add(text, section, kind, paragraph = 0, paragraphStart = false) {
       const start = chapter.words.length;
       const words = text.trim().split(/\s+/).filter(Boolean);
       if (!words.length) return;
       chapter.words.push(...words);
-      chapter.sentences.push({start, end:chapter.words.length, section, text:text.trim()});
+      chapter.sentences.push({start, end:chapter.words.length, section, kind, paragraph, paragraphStart, text:text.trim()});
     }
-    add(chapter.title.replace(/^[IVX]+\. /, ""), 0);
+    add(chapter.title.replace(/^[IVX]+\. /, ""), 0, "title");
     for (const [section, item] of chapter.parts.entries()) {
       item.start = chapter.words.length;
-      add(item.title, section);
-      for (const paragraph of item.paragraphs) {
-        for (const {segment} of splitter.segment(paragraph)) add(segment, section);
+      add(item.title, section, "subtitle");
+      for (const [index, paragraph] of item.paragraphs.entries()) {
+        for (const {segment, index: offset} of splitter.segment(paragraph)) {
+          add(segment, section, "body", index + 1, offset === 0);
+        }
       }
     }
   }
@@ -44,7 +47,10 @@ export function mountDictation(root) {
   }
 
   const total = course.chapters.reduce((sum, chapter) => sum + chapter.words.length, 0);
-  const defaults = {pace:18, density:118, rate:1, size:4, voice:"", punct:true, measured:true};
+  const sampleSentences = course.chapters[0].sentences.filter(sentence => sentence.kind === "body" && sentence.section === 0);
+  const sample = { start: sampleSentences[0].start, end: sampleSentences.at(-1).end };
+  sample.words = sample.end - sample.start;
+  const defaults = {pace:18, density:118, rate:1, size:6, voice:"", punct:true, measured:true, sentenceFirst:true, calibrated:false};
   function emptyState() {
     return {
       revision:course.revision, selected:0, settings:{...defaults}, journal:[],
@@ -121,6 +127,7 @@ export function mountDictation(root) {
   let watchdog = null;
   let generation = 0;
   let fragment = null;
+  let sampleMode = false;
   let voices = [];
   let installed = [];
   let previewing = false;
@@ -171,33 +178,35 @@ export function mountDictation(root) {
     const index = locate(start);
     if (index < 0) return null;
     const sentence = activeChapter().sentences[index];
-    const words = activeChapter().words;
-    let end = Math.min(sentence.end, start + settings().size);
-    for (let i = start; i < end; i += 1) {
-      if (writingUnits(words[i]) >= 1.5) {
-        end = i === start ? start + 1 : i;
-        break;
-      }
-      if (/[,:;][»”"]?$/.test(words[i])) {
-        end = i + 1;
-        break;
-      }
-    }
+    const end = phraseEnd(activeChapter().words, start, sentence.end, settings().size);
     return {start, end, sentence};
   }
 
-  const punctuation = {",":"запятая", ".":"точка", ":":"двоеточие", ";":"точка с запятой", "?":"вопросительный знак", "!":"восклицательный знак"};
-  function speechText(part) {
-    const words = activeChapter().words.slice(part.start, part.end);
-    if (!settings().punct) return words.join(" ");
-    const sentence = part.sentence;
-    const isHeading = !/[.!?][»”"]?$/.test(sentence.text);
-    const output = words.map(word => {
-      const trailing = word.match(/([,.:;?!])([»”"]?)$/);
-      if (!trailing) return word;
-      return word.slice(0, -trailing[0].length) + trailing[2] + ", " + punctuation[trailing[1]] + ",";
-    }).join(" ");
-    return output + (isHeading && part.end === sentence.end ? ". С новой строки." : "");
+  function utterances(part) {
+    const {sentence, start, end} = part;
+    const words = activeChapter().words.slice(start, end);
+    const stages = [];
+    if (start === sentence.start) {
+      const cue = sentence.kind === "title" ? "Заголовок главы." :
+        sentence.kind === "subtitle" ? "Подзаголовок." : sentence.paragraphStart ? "Новый абзац. С красной строки." : null;
+      if (cue) stages.push({ text: cue, label: cue });
+      if (settings().sentenceFirst && sentence.kind === "body" && end < sentence.end && sentence.text.length <= 420) {
+        stages.push(
+          { text: "Сначала целое предложение.", label: "Послушайте предложение целиком" },
+          { text: sentence.text, label: "Послушайте предложение целиком" },
+          { text: "Теперь запишите.", label: "Диктую для записи" }
+        );
+      }
+    }
+    if (settings().punct && /^[«„]/u.test(words[0])) {
+      stages.push({ text: "Открываем кавычки.", label: "Знаки препинания" });
+    }
+    const letters = words.join(" ");
+    const marks = settings().punct ? punctuationCue(words) : [];
+    const text = settings().punct ? letters.replace(/[«»„“”]/gu, "").replace(/(?:\s[—–]|[,.!?;:])+$/u, "") : letters;
+    if (text.trim()) stages.push({ text, label: "Диктую для записи" });
+    if (marks.length) stages.push({ text: marks.join(". ") + ".", label: "Знаки препинания" });
+    return stages;
   }
 
   function status(message, error = false) {
@@ -247,6 +256,13 @@ export function mountDictation(root) {
   }
 
   function playNext() {
+    if (sampleMode && entry().cursor >= sample.end) {
+      sampleMode = false;
+      pause();
+      render();
+      status("Проба завершена. Отметьте написанное и введите число строк в настройках.");
+      return;
+    }
     const part = nextFragment();
     if (!part) {
       pause();
@@ -301,8 +317,21 @@ export function mountDictation(root) {
       fail();
       return;
     }
-    watchdog = setTimeout(fail, 25000);
-    speaker.speak({ text: speechText(part), voice, rate: settings().rate, onEnd: completeAudio, onError: fail });
+    const stages = utterances(part);
+    let stageIndex = 0;
+    function speakNextStage() {
+      if (!playing || generation !== cycle) return;
+      clearTimeout(watchdog);
+      const stage = stages[stageIndex++];
+      if (!stage) {
+        completeAudio();
+        return;
+      }
+      status(stage.label);
+      watchdog = setTimeout(fail, 25000);
+      speaker.speak({ text: stage.text, voice, rate: settings().rate, onEnd: speakNextStage, onError: fail });
+    }
+    speakNextStage();
   }
 
   function remainingCursor() {
@@ -334,6 +363,7 @@ export function mountDictation(root) {
   }
 
   function moveTo(cursor) {
+    sampleMode = false;
     const wasPlaying = playing;
     pause();
     entry().cursor = clamp(cursor, 0, activeChapter().words.length - 1);
@@ -404,7 +434,7 @@ export function mountDictation(root) {
     function estimate(chapter, record, words) {
       if (measuredMode) return words * 60 / pace;
       const written = record.done.reduce((sum, [a,b]) => sum + chapter.units[b] - chapter.units[a], 0);
-      return (chapter.units.at(-1) - written) * 60 / pace + words * 0.45 / settings().rate;
+      return (chapter.units.at(-1) - written) * 60 / pace + words * (settings().sentenceFirst ? 0.85 : 0.45) / settings().rate;
     }
     $("elapsed").textContent = duration(item.seconds);
     $("chapter-eta").textContent = duration(estimate(activeChapter(), item, chapterSize - done), true);
@@ -417,7 +447,8 @@ export function mountDictation(root) {
     $("count").textContent = number(done) + " из " + number(chapterSize) + " слов в главе · " +
       number(allDone) + " из " + number(total) + " во всём конспекте";
     $("edition").textContent = course.chapters.length + " глав · " + number(total) + " слов · ≈ " +
-      number(Math.round(total / settings().density)) + " стр. в тетради";
+      number(Math.round(total / settings().density)) + " стр. " +
+      (settings().calibrated ? "по вашему замеру" : "при " + settings().density + " словах/стр.");
     $("pace-label").textContent = settings().pace + " слов/мин";
     $("audit-summary").textContent = "За всё время " + duration(totalSeconds) + " · зачтено " + number(allDone) +
       " слов · ≈ " + new Intl.NumberFormat("ru", {maximumFractionDigits:1}).format(allDone / settings().density) + " стор.";
@@ -456,7 +487,8 @@ export function mountDictation(root) {
       highlight.textContent = chapter.words.slice(start,end).join(" ");
       display.replaceChildren(chapter.words.slice(sentence.start,start).join(" ") + " ", highlight,
         " " + chapter.words.slice(end,sentence.end).join(" "));
-      const label = sentence.start === 0 ? "Заголовок главы" : chapter.parts[sentence.section].title;
+      const label = sentence.kind === "title" ? "Заголовок главы" :
+        sentence.kind === "subtitle" ? "Подзаголовок" : chapter.parts[sentence.section].title + " · абзац " + sentence.paragraph;
       $("part").textContent = label + " · слово " + number(start + 1);
     } else {
       display.textContent = "Конец главы";
@@ -521,6 +553,7 @@ export function mountDictation(root) {
 
   function selectChapter(index, focus = false) {
     if (index !== state.selected) {
+      sampleMode = false;
       pause();
       state.selected = index;
       save();
@@ -600,10 +633,10 @@ export function mountDictation(root) {
 
   function fillSettings() {
     for (const id of ["rate","size","density"]) $(id).value = settings()[id];
-    for (const id of ["punct","measured"]) $(id).checked = settings()[id];
+    for (const id of ["punct","measured","sentenceFirst"]) $(id).checked = settings()[id];
     voicesChanged();
   }
-  for (const id of ["rate","size","density","voice","punct","measured"]) {
+  for (const id of ["rate","size","density","voice","punct","measured","sentenceFirst"]) {
     $(id).onchange = () => {
       const control = $(id);
       if (id === "density" && (!control.validity.valid || !control.value)) {
@@ -612,10 +645,37 @@ export function mountDictation(root) {
       }
       settings()[id] = control.type === "checkbox" ? control.checked :
         id === "voice" ? control.value : Number(control.value);
+      if (id === "density") settings().calibrated = false;
       save();
       render();
     };
   }
+
+  $("sample-help").textContent = "Проба состоит из " + sample.words + " слов из начала первой главы. Запишите её и укажите, сколько строк она заняла.";
+  $("start-sample").onclick = () => {
+    pause();
+    selectChapter(0, true);
+    moveTo(sample.start);
+    sampleMode = true;
+    toggle();
+  };
+  $("page-calibration").onsubmit = event => {
+    event.preventDefault();
+    const used = $("sample-lines").valueAsNumber;
+    const onPage = $("page-lines").valueAsNumber;
+    const density = Math.round(sample.words / used * onPage);
+    if (!Number.isFinite(density) || density < 20 || density > 350) {
+      $("sample-result").textContent = "Проверьте число строк. Оценка должна попасть в диапазон от 20 до 350 слов на страницу.";
+      return;
+    }
+    settings().density = density;
+    settings().calibrated = true;
+    $("density").value = density;
+    $("sample-result").textContent = "По вашему замеру около " + number(density) +
+      " слов на странице. Весь конспект займёт примерно " + number(Math.round(total / density)) + " стр.";
+    save();
+    renderStats();
+  };
 
   $("export").onclick = () => {
     tick();

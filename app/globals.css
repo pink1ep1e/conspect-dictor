@@ -163,3 +163,4 @@ input[type=checkbox] { accent-color: var(--accent); }
   select option:checked, select option:hover, select option:focus-visible { background: var(--soft); }
   select option::checkmark { color: var(--accent); }
 }
+.calibration-form { margin-top: 16px; }

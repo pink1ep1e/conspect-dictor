@@ -63,6 +63,7 @@ export default function Dictation() {
               <label className="field">До скольких слов во фрагменте <select id="size"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
               <label className="field">Слов на стороне тетради <input id="density" type="number" min="20" max="350" step="1" inputMode="numeric" /></label>
               <label className="choice"><input id="punct" type="checkbox" /> Произносить знаки препинания</label>
+              <label className="choice"><input id="sentenceFirst" type="checkbox" /> Сначала читать предложение целиком</label>
               <label className="choice"><input id="measured" type="checkbox" /> Прогноз по журналу</label>
             </div>
             <div className="controls">
@@ -71,7 +72,23 @@ export default function Dictation() {
             </div>
             <p className="help" id="voice-note"></p>
             <p className="help" id="calibration"></p>
-            <p className="help">Темп определяет паузу после озвучки. Длинные слова и числа получают больше времени, а особо длинное слово диктуется отдельно. Скорость голоса меняет только произношение.</p>
+            <p className="help">Темп определяет паузу после озвучки. Длинные слова и числа получают больше времени. Приложение старается держать даты и связанные слова вместе. Скорость голоса меняет только произношение.</p>
+          </div>
+        </details>
+        <details className="panel">
+          <summary>Оценить объём по своему почерку</summary>
+          <div className="detail-body">
+            <p id="sample-help" className="help"></p>
+            <button id="start-sample" type="button">Продиктовать пробный фрагмент</button>
+            <form className="calibration-form" id="page-calibration">
+              <div className="form">
+                <label className="field">Сколько строк заняла проба <input id="sample-lines" type="number" min="1" max="200" inputMode="numeric" required /></label>
+                <label className="field">Сколько строк на одной стороне <input id="page-lines" type="number" min="1" max="100" inputMode="numeric" required /></label>
+              </div>
+              <button type="submit">Рассчитать число страниц</button>
+              <p id="sample-result" className="help" role="status"></p>
+            </form>
+            <p className="help">Одна исписанная сторона считается одной страницей. В одном листе две стороны.</p>
           </div>
         </details>
         <details className="panel">
