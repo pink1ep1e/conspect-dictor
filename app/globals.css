@@ -134,3 +134,32 @@ input[type=checkbox] { accent-color: var(--accent); }
   .controls kbd { display: none; }
   .form { grid-template-columns: 1fr; }
 }
+
+.dictation-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+#pause-seconds { font-size: .875rem; color: var(--accent); font-variant-numeric: tabular-nums; }
+
+@supports (appearance: base-select) {
+  select, select::picker(select) { appearance: base-select; }
+  select { padding-inline: 12px; }
+  select::picker-icon { color: var(--accent); }
+  select::picker(select) {
+    margin-block: 4px;
+    padding: 4px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 3px 20px rgb(32 27 49 / 7%);
+    max-height: 18rem;
+  }
+  select option {
+    min-height: 44px;
+    align-items: center;
+    padding: 8px 12px;
+    border-radius: 8px;
+    white-space: normal;
+    font: inherit;
+  }
+  select option:checked, select option:hover, select option:focus-visible { background: var(--soft); }
+  select option::checkmark { color: var(--accent); }
+}

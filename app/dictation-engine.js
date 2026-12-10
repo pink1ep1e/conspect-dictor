@@ -1,4 +1,7 @@
 import courseData from './course.json';
+import { neuralVoices } from './voice-catalog';
+import { createSpeaker } from './speaker';
+import { writingPause, writingUnits } from './writing-pace';
 
 export function mountDictation(root) {
   const course = structuredClone(courseData);
@@ -12,6 +15,7 @@ export function mountDictation(root) {
   const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
   const key = "history-dictation-" + course.revision;
   const synth = window.speechSynthesis;
+  const speaker = createSpeaker(synth);
   const narrow = matchMedia("(max-width:767px)");
 
   for (const chapter of course.chapters) {
@@ -32,6 +36,11 @@ export function mountDictation(root) {
         for (const {segment} of splitter.segment(paragraph)) add(segment, section);
       }
     }
+  }
+
+  for (const chapter of course.chapters) {
+    chapter.units = [0];
+    for (const word of chapter.words) chapter.units.push(chapter.units.at(-1) + writingUnits(word));
   }
 
   const total = course.chapters.reduce((sum, chapter) => sum + chapter.words.length, 0);
@@ -113,6 +122,9 @@ export function mountDictation(root) {
   let generation = 0;
   let fragment = null;
   let voices = [];
+  let installed = [];
+  let previewing = false;
+  let checkingVoices = true;
   let journalLimit = 12;
   const activeChapter = () => course.chapters[state.selected];
   const entry = () => state.chapters[state.selected];
@@ -142,7 +154,10 @@ export function mountDictation(root) {
     generation += 1;
     clearTimeout(callback);
     clearTimeout(watchdog);
-    synth?.cancel();
+    speaker.stop();
+    if (previewing) $("preview-status").textContent = "";
+    previewing = false;
+    $("preview-voice").textContent = "Прослушать пример";
     fragment = null;
     save();
   }
@@ -159,6 +174,10 @@ export function mountDictation(root) {
     const words = activeChapter().words;
     let end = Math.min(sentence.end, start + settings().size);
     for (let i = start; i < end; i += 1) {
+      if (writingUnits(words[i]) >= 1.5) {
+        end = i === start ? start + 1 : i;
+        break;
+      }
       if (/[,:;][»”"]?$/.test(words[i])) {
         end = i + 1;
         break;
@@ -183,17 +202,48 @@ export function mountDictation(root) {
 
   function status(message, error = false) {
     $("status").textContent = message;
+    $("pause-seconds").textContent = "";
     $("status").classList.toggle("error", error);
   }
 
   function voicesChanged() {
-    voices = (synth?.getVoices() || []).filter(voice => /^ru(?:-|_|$)/i.test(voice.lang))
-      .sort((a,b) => Number(b.localService) - Number(a.localService));
+    const browserVoices = (synth?.getVoices() || [])
+      .filter(voice => /^ru(?:-|_|$)/i.test(voice.lang))
+      .map(voice => ({
+        id: voice.voiceURI,
+        label: voice.name + (voice.localService ? " · системный" : " · онлайн"),
+        browserVoice: voice,
+      }));
+    voices = [...neuralVoices.filter(voice => installed.includes(voice.id)), ...browserVoices];
     const select = $("voice");
-    select.replaceChildren(...voices.map(voice => new Option(
-      voice.name + (voice.localService ? " · локальный" : " · через интернет"), voice.voiceURI)));
-    if (!voices.length) select.append(new Option("Русский голос недоступен", ""));
-    select.value = voices.find(voice => voice.voiceURI === settings().voice)?.voiceURI || voices[0]?.voiceURI || "";
+    const previous = select.value;
+    select.replaceChildren(...voices.map(({id, label}) => new Option(label, id)));
+    if (!voices.length) {
+      select.append(new Option(checkingVoices ? "Проверяем голоса…" : "Русские голоса недоступны", ""));
+    }
+    const current = playing || previewing ? previous : settings().voice;
+    select.value = voices.find(voice => voice.id === current)?.id || voices[0]?.id || "";
+    $("voice-note").textContent = installed.length ? "Голоса Piper работают локально." :
+      checkingVoices ? "" : "Чтобы добавить голоса Piper, запустите в папке проекта npm run voices:setup.";
+    $("preview-voice").disabled = playing || !voices.length;
+  }
+
+  async function loadNeuralVoices() {
+    try {
+      const response = await fetch('/api/voices', { signal, cache: 'no-store' });
+      if (response.ok) installed = (await response.json()).voices;
+    } catch {
+      installed = [];
+    }
+    if (signal.aborted) return;
+    checkingVoices = false;
+    voicesChanged();
+  }
+
+  function voiceError(voice) {
+    return voice?.browserVoice
+      ? "Системный голос не воспроизвёл фрагмент. Выберите другой голос и повторите."
+      : "Нейроголос не воспроизвёл фрагмент. Выберите другой голос или проверьте установку Piper.";
   }
 
   function playNext() {
@@ -209,21 +259,16 @@ export function mountDictation(root) {
     render();
     status("Диктую фрагмент");
     const cycle = generation;
-    const started = performance.now();
-    const utterance = new SpeechSynthesisUtterance(speechText(part));
-    const voice = voices.find(item => item.voiceURI === $("voice").value);
-    if (voice) utterance.voice = voice;
-    utterance.lang = "ru-RU";
-    utterance.rate = settings().rate;
+    const voice = voices.find(item => item.id === $("voice").value);
+    const units = activeChapter().units[part.end] - activeChapter().units[part.start];
 
     function fail() {
       if (!playing || generation !== cycle) return;
       pause();
       render();
-      status("Озвучка остановилась. Выберите русский голос или откройте приложение в Microsoft Edge и нажмите «Продолжить».", true);
+      status(voiceError(voice), true);
     }
-    utterance.onerror = fail;
-    utterance.onend = () => {
+    function completeAudio() {
       if (!playing || generation !== cycle) return;
       clearTimeout(watchdog);
       if (count(merge([...entry().done, [part.start,part.end]])) > doneCount(entry())) {
@@ -232,25 +277,32 @@ export function mountDictation(root) {
       tick();
       save();
       render();
-      status("Пауза для записи");
-      const schedule = () => {
-        const remaining = (part.end - part.start) * 60000 / settings().pace - (performance.now() - started);
-        if (remaining > 250) {
-          callback = setTimeout(schedule, Math.min(remaining, 500));
+      const started = performance.now();
+      let shownSeconds;
+      function schedule() {
+        const remaining = writingPause(units, settings().pace) - (performance.now() - started);
+        if (remaining > 0) {
+          const seconds = Math.ceil(remaining / 1000);
+          if (seconds !== shownSeconds) {
+            shownSeconds = seconds;
+            $("pause-seconds").textContent = seconds + " с";
+          }
+          callback = setTimeout(schedule, Math.min(remaining, 200));
           return;
         }
         entry().cursor = part.end;
         save();
         playNext();
-      };
-      callback = setTimeout(schedule, 650);
-    };
-    watchdog = setTimeout(fail, 25000);
-    try {
-      synth.speak(utterance);
-    } catch {
-      fail();
+      }
+      status("Пауза для записи");
+      schedule();
     }
+    if (!voice) {
+      fail();
+      return;
+    }
+    watchdog = setTimeout(fail, 25000);
+    speaker.speak({ text: speechText(part), voice, rate: settings().rate, onEnd: completeAudio, onError: fail });
   }
 
   function remainingCursor() {
@@ -266,13 +318,15 @@ export function mountDictation(root) {
       status("Пауза. Продолжение начнётся с текущего фрагмента.");
       return;
     }
-    if (!synth || !voices.length) {
-      voicesChanged();
-      if (!voices.length) {
-        status("Русский голос ещё недоступен. Откройте приложение в Edge с русским голосом Windows и попробуйте снова.", true);
-        return;
-      }
+    if (!voices.length) {
+      status(checkingVoices ? "Подождите, пока приложение проверит голоса." : "Выберите или установите русский голос в настройках.", !checkingVoices);
+      return;
     }
+    clearTimeout(watchdog);
+    speaker.stop();
+    if (previewing) $("preview-status").textContent = "";
+    previewing = false;
+    $("preview-voice").textContent = "Прослушать пример";
     if (entry().cursor === activeChapter().words.length) entry().cursor = remainingCursor();
     playing = true;
     stamp = performance.now();
@@ -345,10 +399,19 @@ export function mountDictation(root) {
     const allDone = state.chapters.reduce((sum, chapter) => sum + doneCount(chapter), 0);
     const totalSeconds = state.chapters.reduce((sum, chapter) => sum + chapter.seconds, 0);
     const measured = measuredPace();
-    const pace = settings().measured && measured > 0 ? measured : settings().pace;
+    const measuredMode = settings().measured && measured > 0;
+    const pace = measuredMode ? measured : settings().pace;
+    function estimate(chapter, record, words) {
+      if (measuredMode) return words * 60 / pace;
+      const written = record.done.reduce((sum, [a,b]) => sum + chapter.units[b] - chapter.units[a], 0);
+      return (chapter.units.at(-1) - written) * 60 / pace + words * 0.45 / settings().rate;
+    }
     $("elapsed").textContent = duration(item.seconds);
-    $("chapter-eta").textContent = duration((chapterSize - done) * 60 / pace, true);
-    $("total-eta").textContent = duration((total - allDone) * 60 / pace, true);
+    $("chapter-eta").textContent = duration(estimate(activeChapter(), item, chapterSize - done), true);
+    $("total-eta").textContent = duration(course.chapters.reduce((sum, chapter, index) => {
+      const record = state.chapters[index];
+      return sum + estimate(chapter, record, chapter.words.length - doneCount(record));
+    }, 0), true);
     $("progress").max = chapterSize;
     $("progress").value = done;
     $("count").textContent = number(done) + " из " + number(chapterSize) + " слов в главе · " +
@@ -359,7 +422,7 @@ export function mountDictation(root) {
     $("audit-summary").textContent = "За всё время " + duration(totalSeconds) + " · зачтено " + number(allDone) +
       " слов · ≈ " + new Intl.NumberFormat("ru", {maximumFractionDigits:1}).format(allDone / settings().density) + " стор.";
     $("calibration").textContent = (measured ? "По журналу " + measured + " слов/мин. " : "") +
-      "Прогноз сейчас рассчитан по " + pace + " слов/мин. Чтобы откалибровать объём, посчитайте слова на своей исписанной стороне.";
+      (measuredMode ? "Прогноз использует ваш темп из журнала." : "Прогноз учитывает длину слов и время озвучки.");
   }
 
   function renderJournal() {
@@ -399,6 +462,8 @@ export function mountDictation(root) {
       display.textContent = "Конец главы";
       $("part").textContent = "Все фрагменты пройдены до конца текста";
     }
+    $("voice").disabled = playing;
+    $("preview-voice").disabled = playing || !voices.length;
     $("play").firstElementChild.textContent = playing ? "Поставить на паузу" :
       item.cursor === chapter.words.length ? "Вернуться к тексту" : item.cursor > 0 ? "Продолжить" : "Начать диктовку";
     const pending = pendingCount(item);
@@ -496,6 +561,29 @@ export function mountDictation(root) {
   $("slower").onclick = () => setPace(-1);
   $("faster").onclick = () => setPace(1);
   $("play").onclick = toggle;
+  $("preview-voice").onclick = () => {
+    const voice = voices.find(item => item.id === $("voice").value);
+    if (!voice || playing) return;
+    if (previewing) {
+      pause();
+      $("preview-status").textContent = "Проба остановлена.";
+      return;
+    }
+    previewing = true;
+    $("preview-voice").textContent = "Остановить пример";
+    $("preview-status").textContent = "Воспроизводится пример.";
+    const finish = message => {
+      pause();
+      $("preview-status").textContent = message;
+    };
+    watchdog = setTimeout(() => finish(voiceError(voice)), 25000);
+    speaker.speak({
+      text: "Восемьсот шестьдесят второй год. Восточные славяне. Древнерусское государство.",
+      voice, rate: settings().rate,
+      onEnd: () => finish("Пример завершён."),
+      onError: () => finish(voiceError(voice)),
+    });
+  };
   $("mark").onclick = markWritten;
   $("more-log").onclick = () => { journalLimit += 12; renderJournal(); };
   root.querySelectorAll("[data-nav]").forEach(button => button.onclick = () => move(button.dataset.nav));
@@ -600,6 +688,7 @@ export function mountDictation(root) {
   }, 1000);
 
   fillSettings();
+  loadNeuralVoices();
   renderReader();
   render();
   status("Готово к диктовке");
@@ -608,6 +697,6 @@ export function mountDictation(root) {
   return () => {
     listeners.abort();
     clearInterval(clock);
-    if (playing) pause();
+    if (playing || previewing) pause();
   };
 }

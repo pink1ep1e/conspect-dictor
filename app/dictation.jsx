@@ -33,7 +33,9 @@ export default function Dictation() {
           <div className="reading">
             <p id="part"></p>
             <p id="sentence">Восточные славяне до призвания Рюрика</p>
-            <p id="status" role="status"></p>
+            <div className="dictation-status">
+              <p id="status" role="status"></p> <span id="pause-seconds" aria-hidden="true"></span>
+            </div>
           </div>
           <div className="controls primary-controls">
             <button id="play" className="primary" data-key="Space"><span>Начать диктовку</span><kbd>Пробел</kbd></button>
@@ -58,13 +60,18 @@ export default function Dictation() {
             <div className="form">
               <label className="field">Русский голос <select id="voice"></select></label>
               <label className="field">Скорость голоса <select id="rate"><option value="0.8">0,8×</option><option value="0.9">0,9×</option><option value="1">1×</option><option value="1.1">1,1×</option></select></label>
-              <label className="field">Слов во фрагменте <select id="size"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+              <label className="field">До скольких слов во фрагменте <select id="size"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
               <label className="field">Слов на стороне тетради <input id="density" type="number" min="20" max="350" step="1" inputMode="numeric" /></label>
               <label className="choice"><input id="punct" type="checkbox" /> Произносить знаки препинания</label>
               <label className="choice"><input id="measured" type="checkbox" /> Прогноз по журналу</label>
             </div>
+            <div className="controls">
+              <button id="preview-voice" type="button">Прослушать пример</button>
+              <p className="help" id="preview-status" role="status"></p>
+            </div>
+            <p className="help" id="voice-note"></p>
             <p className="help" id="calibration"></p>
-            <p className="help">Темп задаёт паузу после фрагмента. Скорость голоса задаёт, как быстро он произносится. При возврате во время диктовки чтение продолжится с выбранного места.</p>
+            <p className="help">Темп определяет паузу после озвучки. Длинные слова и числа получают больше времени, а особо длинное слово диктуется отдельно. Скорость голоса меняет только произношение.</p>
           </div>
         </details>
         <details className="panel">
